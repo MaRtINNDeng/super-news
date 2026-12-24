@@ -1,0 +1,59 @@
+name: Update and deploy Super News
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: super-news-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Collect dated news
+        run: |
+          if ! python3 automation/collect-news.py > "$RUNNER_TEMP/super-news-leads.json"; then
+            echo "::warning::Feeds unavailable. Preserving the existing daily archive."
+            printf '[]\n' > "$RUNNER_TEMP/super-news-leads.json"
+          fi
+      - name: Update the encrypted archive
+        env:
+          SUPER_NEWS_ARCHIVE_KEY: ${{ secrets.SUPER_NEWS_ARCHIVE_KEY }}
+        run: node automation/update-archive.cjs "$RUNNER_TEMP/super-news-leads.json" daily.json
+      - name: Keep the archive for the next update
+        run: |
+          git add -- daily.json
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Refresh daily news archive'
+            git push origin HEAD:main
+          fi
+      - name: Stage the Pages site
+        run: |
+          mkdir -p "$RUNNER_TEMP/super-news-site"
+          cp index.html daily.json .nojekyll "$RUNNER_TEMP/super-news-site/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/super-news-site
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
